@@ -13,6 +13,21 @@ const makeActiveEvent = () => ({
   endTime: new Date(Date.now() + 60_000),
 });
 
+const makeCreatedRecord = (checkInMethod: 'qr' | 'code') => ({
+  id: 'attendance-1',
+  memberId: 'member-1',
+  eventId: 'event-1',
+  checkInMethod,
+  event: {
+    id: 'event-1',
+    name: 'Test Event',
+    startTime: new Date(),
+    endTime: new Date(),
+    location: 'Room 101',
+    category: 'general',
+  },
+});
+
 const makePrismaError = (code: string) =>
   new Prisma.PrismaClientKnownRequestError('Prisma error', {
     code,
@@ -34,6 +49,11 @@ describe('AttendanceService', () => {
     },
   };
 
+  const cacheMock = {
+    delPattern: jest.fn(),
+    del: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.resetAllMocks();
 
@@ -46,7 +66,7 @@ describe('AttendanceService', () => {
         },
         {
           provide: CacheService,
-          useValue: {},
+          useValue: cacheMock,
         },
       ],
     }).compile();
@@ -56,6 +76,60 @@ describe('AttendanceService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('successful check-in', () => {
+    beforeEach(() => {
+      prismaMock.event.findUnique.mockResolvedValue(makeActiveEvent());
+      prismaMock.attendance.findUnique.mockResolvedValue(null);
+    });
+
+    it('checkIn saves the QR check-in, returns the record and clears caches', async () => {
+      const created = makeCreatedRecord('qr');
+      prismaMock.attendance.create.mockResolvedValue(created);
+
+      const result = await service.checkIn('member-1', {
+        eventId: 'event-1',
+        token: 'secret',
+      });
+
+      expect(prismaMock.attendance.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            memberId: 'member-1',
+            eventId: 'event-1',
+            checkInMethod: 'qr',
+          },
+        }),
+      );
+      expect(result).toEqual(created);
+      expect(cacheMock.delPattern).toHaveBeenCalledWith('leaderboard:');
+      expect(cacheMock.delPattern).toHaveBeenCalledWith('members:');
+      expect(cacheMock.del).toHaveBeenCalledWith('user:member-1');
+    });
+
+    it('checkInWithCode saves the code check-in, returns the record and clears caches', async () => {
+      const created = makeCreatedRecord('code');
+      prismaMock.attendance.create.mockResolvedValue(created);
+
+      const result = await service.checkInWithCode('member-1', {
+        code: 'abc123',
+      });
+
+      expect(prismaMock.attendance.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            memberId: 'member-1',
+            eventId: 'event-1',
+            checkInMethod: 'code',
+          },
+        }),
+      );
+      expect(result).toEqual(created);
+      expect(cacheMock.delPattern).toHaveBeenCalledWith('leaderboard:');
+      expect(cacheMock.delPattern).toHaveBeenCalledWith('members:');
+      expect(cacheMock.del).toHaveBeenCalledWith('user:member-1');
+    });
   });
 
   describe('double-tap check-in', () => {
