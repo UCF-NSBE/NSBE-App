@@ -3,6 +3,7 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { CheckInDto } from './dto/check-in.dto';
@@ -52,25 +53,7 @@ export class AttendanceService {
       throw new BadRequestException('You have already checked into this event');
     }
 
-    const attendance = await this.prisma.attendance.create({
-      data: {
-        memberId,
-        eventId: dto.eventId,
-        checkInMethod: 'qr',
-      },
-      include: {
-        event: {
-          select: {
-            id: true,
-            name: true,
-            startTime: true,
-            endTime: true,
-            location: true,
-            category: true,
-          },
-        },
-      },
-    });
+    const attendance = await this.createAttendance(memberId, dto.eventId, 'qr');
 
     // Invalidate related caches (leaderboard, user stats, member lists)
     this.cache.delPattern('leaderboard:');
@@ -116,25 +99,7 @@ export class AttendanceService {
       throw new BadRequestException('You have already checked into this event');
     }
 
-    const attendance = await this.prisma.attendance.create({
-      data: {
-        memberId,
-        eventId: event.id,
-        checkInMethod: 'code',
-      },
-      include: {
-        event: {
-          select: {
-            id: true,
-            name: true,
-            startTime: true,
-            endTime: true,
-            location: true,
-            category: true,
-          },
-        },
-      },
-    });
+    const attendance = await this.createAttendance(memberId, event.id, 'code');
 
     // Invalidate related caches (leaderboard, user stats, member lists)
     this.cache.delPattern('leaderboard:');
@@ -145,6 +110,48 @@ export class AttendanceService {
       ...attendance,
       event: attendance.event,
     };
+  }
+
+  private async createAttendance(
+    memberId: string,
+    eventId: string,
+    checkInMethod: 'qr' | 'code',
+  ) {
+    try {
+      return await this.prisma.attendance.create({
+        data: {
+          memberId,
+          eventId,
+          checkInMethod,
+        },
+        include: {
+          event: {
+            select: {
+              id: true,
+              name: true,
+              startTime: true,
+              endTime: true,
+              location: true,
+              category: true,
+            },
+          },
+        },
+      });
+    } catch (error) {
+      // Two fast taps can both pass the "already checked in" check above.
+      // The database unique constraint (P2002) stops the second one, so we
+      // turn only that error into the friendly message. Anything else still
+      // throws.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new BadRequestException(
+          'You have already checked into this event',
+        );
+      }
+      throw error;
+    }
   }
 
   async manualCheckIn(adminId: string, dto: ManualCheckInDto) {

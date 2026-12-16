@@ -10,6 +10,7 @@ import { createClient } from '@supabase/supabase-js';
 import axios from 'axios';
 import * as crypto from 'crypto';
 import * as jwt from 'jsonwebtoken';
+import { deriveOAuthStateKey } from './oauth-state';
 
 export type OAuthProvider = 'google' | 'discord';
 
@@ -46,6 +47,7 @@ export class OAuthService {
   private readonly jwtSecret: string;
   private readonly appBaseUrl: string;
   private readonly oauthBaseUrl: string;
+  private readonly oauthStateKey: Buffer;
 
   constructor(
     private prisma: PrismaService,
@@ -83,6 +85,7 @@ export class OAuthService {
     if (!this.jwtSecret) {
       throw new Error('SUPABASE_JWT_SECRET is required');
     }
+    this.oauthStateKey = deriveOAuthStateKey(this.jwtSecret);
 
     // Initialize Supabase Admin client for creating Auth users
     const supabaseUrl = this.configService.get<string>('SUPABASE_URL');
@@ -102,6 +105,19 @@ export class OAuthService {
         'Supabase Admin credentials not configured - OAuth users will not appear in Supabase Auth',
       );
     }
+  }
+
+  /** HMAC key for the signed OAuth state cookie (derived, never the raw secret). */
+  getOAuthStateKey(): Buffer {
+    return this.oauthStateKey;
+  }
+
+  /** `Secure` cookies in production / over https; off for http://localhost. */
+  isSecureCookie(): boolean {
+    return (
+      process.env.NODE_ENV === 'production' ||
+      this.oauthBaseUrl.startsWith('https://')
+    );
   }
 
   /**

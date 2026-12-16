@@ -279,6 +279,8 @@ OAuth: frontend → `GET /api/auth/oauth/{google|discord}` → provider → back
 
 OAuth redirect routes skip the API-key middleware because browsers cannot attach custom headers on a full-page redirect.
 
+OAuth `state` (with the Google PKCE verifier and login/signup mode) is kept in a signed, httpOnly `oauth_state` cookie scoped to `/api/auth/oauth`, not in process memory. It expires after 10 minutes and is cleared on callback. A login therefore survives a backend restart or a callback that lands on another replica. The signing key is derived from `SUPABASE_JWT_SECRET`, so no extra env key is needed. The start route (`NEXT_PUBLIC_API_URL`) and `GOOGLE_REDIRECT_URI` / `DISCORD_REDIRECT_URI` must use the **same backend host**, or the browser will not send the cookie back.
+
 ### Roles
 
 Checks are inline helpers in `backend/src/common/roles.util.ts`, not Nest guards:
