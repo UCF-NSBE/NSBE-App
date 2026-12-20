@@ -91,7 +91,10 @@ export class MembersController {
   @Delete('me')
   async deleteMe(@Req() req) {
     const userId = req.user.id;
-    await this.membersService.deleteMe(userId);
+    const photoUrl = await this.membersService.deleteMe(userId);
+    if (photoUrl) {
+      await this.storageService.deleteProfilePhoto(photoUrl);
+    }
     await this.authService.deleteSupabaseUser(userId);
     return { message: 'Account deleted successfully' };
   }

@@ -99,8 +99,11 @@ export interface PointEntry {
   semester: string;
   label: string | null;
   note: string | null;
-  awardedById: string;
-  awardedBy: { firstName: string; lastName: string };
+  awardedById: string | null;
+  awardedBy: {
+    firstName: string | null;
+    lastName: string | null;
+  } | null;
   createdAt: string;
 }
 

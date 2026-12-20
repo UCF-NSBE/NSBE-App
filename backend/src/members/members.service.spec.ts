@@ -1,11 +1,8 @@
 import { DateTime } from 'luxon';
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
-import {
-  ADMIN_MEMBER_UPDATE_SELECT,
-  MembersService,
-} from './members.service';
+import { ADMIN_MEMBER_UPDATE_SELECT, MembersService } from './members.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { CHAPTER_MEMBERSHIP_TZ } from './chapter-membership.util';
@@ -26,6 +23,98 @@ function etLocalToUtc(
   ).toJSDate();
 }
 
+type PointEntryFilter = {
+  memberId?: string;
+  awardedById?: string;
+  OR?: PointEntryFilter[];
+};
+
+type AccountDeletionState = {
+  memberExists: boolean;
+  memberPhotoUrl: string | null;
+  eventCreatorIds: (string | null)[];
+  attendanceMemberIds: string[];
+  pointEntries: {
+    memberId: string;
+    awardedById: string | null;
+    points: number;
+  }[];
+};
+
+function createDeletionDelegates(state: AccountDeletionState) {
+  const matchesPointEntry = (
+    entry: AccountDeletionState['pointEntries'][number],
+    where: PointEntryFilter,
+  ) =>
+    (where.memberId === undefined || entry.memberId === where.memberId) &&
+    (where.awardedById === undefined ||
+      entry.awardedById === where.awardedById) &&
+    (where.OR === undefined ||
+      where.OR.some((condition) => matchesPointEntry(entry, condition)));
+
+  return {
+    event: {
+      updateMany: jest.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { createdById: string };
+          data: { createdById: null };
+        }) => {
+          let count = 0;
+          state.eventCreatorIds = state.eventCreatorIds.map((createdById) => {
+            if (createdById !== where.createdById) {
+              return createdById;
+            }
+            count += 1;
+            return data.createdById;
+          });
+          return { count };
+        },
+      ),
+    },
+    attendance: {
+      deleteMany: jest.fn(
+        async ({ where }: { where: { memberId: string } }) => {
+          const remaining = state.attendanceMemberIds.filter(
+            (memberId) => memberId !== where.memberId,
+          );
+          const count = state.attendanceMemberIds.length - remaining.length;
+          state.attendanceMemberIds = remaining;
+          return { count };
+        },
+      ),
+    },
+    pointEntry: {
+      deleteMany: jest.fn(async ({ where }: { where: PointEntryFilter }) => {
+        const remaining = state.pointEntries.filter(
+          (entry) => !matchesPointEntry(entry, where),
+        );
+        const count = state.pointEntries.length - remaining.length;
+        state.pointEntries = remaining;
+        return { count };
+      }),
+    },
+    member: {
+      delete: jest.fn(async ({ where }: { where: { id: string } }) => {
+        if (state.pointEntries.some((entry) => entry.memberId === where.id)) {
+          throw new Error('Foreign key constraint failed');
+        }
+        state.pointEntries = state.pointEntries.map((entry) =>
+          entry.awardedById === where.id
+            ? { ...entry, awardedById: null }
+            : entry,
+        );
+        state.memberExists = false;
+        const photoUrl = state.memberPhotoUrl;
+        state.memberPhotoUrl = null;
+        return { photoUrl };
+      }),
+    },
+  };
+}
+
 describe('MembersService', () => {
   let service: MembersService;
   let prisma: {
@@ -34,8 +123,13 @@ describe('MembersService', () => {
       findMany: jest.Mock;
       update: jest.Mock;
       updateMany: jest.Mock;
+      delete: jest.Mock;
     };
+    event: { updateMany: jest.Mock };
+    attendance: { deleteMany: jest.Mock };
+    pointEntry: { deleteMany: jest.Mock };
     eventInterest: { findMany: jest.Mock };
+    $transaction: jest.Mock;
   };
 
   let cache: {
@@ -74,8 +168,13 @@ describe('MembersService', () => {
         findMany: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        delete: jest.fn(),
       },
+      event: { updateMany: jest.fn() },
+      attendance: { deleteMany: jest.fn() },
+      pointEntry: { deleteMany: jest.fn() },
       eventInterest: { findMany: jest.fn() },
+      $transaction: jest.fn(),
     };
     cache = {
       wrap: jest.fn((_key, fn) => fn()),
@@ -92,6 +191,155 @@ describe('MembersService', () => {
     }).compile();
 
     service = module.get<MembersService>(MembersService);
+  });
+
+  describe('deleteMe', () => {
+    function configureDeletionMocks(
+      state: AccountDeletionState,
+      deleteError?: Error,
+    ) {
+      const createDelegates = (targetState: AccountDeletionState) => {
+        const delegates = createDeletionDelegates(targetState);
+        if (deleteError) {
+          delegates.member.delete.mockRejectedValue(deleteError);
+        }
+        return delegates;
+      };
+
+      const rootDelegates = createDelegates(state);
+      prisma.event = rootDelegates.event;
+      prisma.attendance = rootDelegates.attendance;
+      prisma.pointEntry = rootDelegates.pointEntry;
+      prisma.member.delete = rootDelegates.member.delete;
+
+      prisma.$transaction.mockImplementation(
+        async (
+          callback: (
+            tx: ReturnType<typeof createDeletionDelegates>,
+          ) => Promise<unknown>,
+        ) => {
+          const transactionState: AccountDeletionState = {
+            memberExists: state.memberExists,
+            memberPhotoUrl: state.memberPhotoUrl,
+            eventCreatorIds: [...state.eventCreatorIds],
+            attendanceMemberIds: [...state.attendanceMemberIds],
+            pointEntries: state.pointEntries.map((entry) => ({ ...entry })),
+          };
+          const result = await callback(createDelegates(transactionState));
+          Object.assign(state, transactionState);
+          return result;
+        },
+      );
+    }
+
+    it('deletes point entries that reference the member as recipient', async () => {
+      const state: AccountDeletionState = {
+        memberExists: true,
+        memberPhotoUrl:
+          'https://storage.example/profile-photos/member-1/photo.png',
+        eventCreatorIds: [memberId],
+        attendanceMemberIds: [memberId],
+        pointEntries: [
+          { memberId, awardedById: 'admin-1', points: 5 },
+          { memberId: 'member-2', awardedById: 'admin-2', points: 10 },
+        ],
+      };
+      configureDeletionMocks(state);
+
+      await expect(service.deleteMe(memberId)).resolves.toBe(
+        'https://storage.example/profile-photos/member-1/photo.png',
+      );
+
+      expect(state.memberExists).toBe(false);
+      expect(state.memberPhotoUrl).toBeNull();
+      expect(state.eventCreatorIds).toEqual([null]);
+      expect(state.attendanceMemberIds).toEqual([]);
+      expect(state.pointEntries).toEqual([
+        { memberId: 'member-2', awardedById: 'admin-2', points: 10 },
+      ]);
+      expect(cache.del).toHaveBeenCalledWith(`user:${memberId}`);
+      expect(cache.delPattern).toHaveBeenCalledWith('members:');
+      expect(cache.delPattern).toHaveBeenCalledWith('leaderboard:');
+    });
+
+    it("preserves other members' points when the member was the awarding admin", async () => {
+      const state: AccountDeletionState = {
+        memberExists: true,
+        memberPhotoUrl: null,
+        eventCreatorIds: [],
+        attendanceMemberIds: [],
+        pointEntries: [
+          { memberId: 'member-2', awardedById: memberId, points: 15 },
+          { memberId: 'member-3', awardedById: 'admin-2', points: 20 },
+        ],
+      };
+      configureDeletionMocks(state);
+
+      await service.deleteMe(memberId);
+
+      expect(state.memberExists).toBe(false);
+      expect(state.pointEntries).toEqual([
+        { memberId: 'member-2', awardedById: null, points: 15 },
+        { memberId: 'member-3', awardedById: 'admin-2', points: 20 },
+      ]);
+    });
+
+    it('does not partially delete records when a deletion operation fails', async () => {
+      const state: AccountDeletionState = {
+        memberExists: true,
+        memberPhotoUrl: null,
+        eventCreatorIds: [memberId],
+        attendanceMemberIds: [memberId],
+        pointEntries: [],
+      };
+      configureDeletionMocks(
+        state,
+        new Error('Simulated member deletion failure'),
+      );
+
+      await expect(service.deleteMe(memberId)).rejects.toThrow(
+        'Simulated member deletion failure',
+      );
+
+      expect(state).toEqual({
+        memberExists: true,
+        memberPhotoUrl: null,
+        eventCreatorIds: [memberId],
+        attendanceMemberIds: [memberId],
+        pointEntries: [],
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(cache.del).not.toHaveBeenCalled();
+      expect(cache.delPattern).not.toHaveBeenCalled();
+    });
+
+    it('logs cache invalidation failures without undoing the database deletion', async () => {
+      const state: AccountDeletionState = {
+        memberExists: true,
+        memberPhotoUrl: null,
+        eventCreatorIds: [],
+        attendanceMemberIds: [],
+        pointEntries: [],
+      };
+      configureDeletionMocks(state);
+      cache.del.mockImplementationOnce(() => {
+        throw new Error('Simulated cache failure');
+      });
+      const loggerError = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      await expect(service.deleteMe(memberId)).resolves.toBeNull();
+
+      expect(state.memberExists).toBe(false);
+      expect(loggerError).toHaveBeenCalledWith(
+        'Member deletion committed, but user cache invalidation failed',
+        expect.any(String),
+      );
+      expect(cache.delPattern).toHaveBeenNthCalledWith(1, 'members:');
+      expect(cache.delPattern).toHaveBeenNthCalledWith(2, 'leaderboard:');
+      loggerError.mockRestore();
+    });
   });
 
   describe('dues updates', () => {
@@ -323,14 +571,16 @@ describe('MembersService', () => {
         },
       ];
       let wrapCalls = 0;
-      cache.wrap.mockImplementation(async (_key: string, fn: () => Promise<unknown>) => {
-        wrapCalls += 1;
-        if (wrapCalls === 1) {
-          // First getAllMembers after search: cache was invalidated, so factory runs
-          return fn();
-        }
-        return staleCached;
-      });
+      cache.wrap.mockImplementation(
+        async (_key: string, fn: () => Promise<unknown>) => {
+          wrapCalls += 1;
+          if (wrapCalls === 1) {
+            // First getAllMembers after search: cache was invalidated, so factory runs
+            return fn();
+          }
+          return staleCached;
+        },
+      );
       prisma.member.findMany.mockResolvedValue([
         {
           id: 'member-1',
@@ -593,5 +843,4 @@ describe('MembersService', () => {
       expect(profile.achievements.oneOneOne.progress.bucket3).toBe(0);
     });
   });
-
 });

@@ -160,8 +160,8 @@ model PointEntry {
   label        String?
   note         String?
 
-  awardedById String
-  awardedBy   Member   @relation("AwardedByAdmin", fields: [awardedById], references: [id])
+  awardedById String?
+  awardedBy   Member?  @relation("AwardedByAdmin", fields: [awardedById], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now())
 
   @@unique([memberId, pointTypeKey, label, semester])

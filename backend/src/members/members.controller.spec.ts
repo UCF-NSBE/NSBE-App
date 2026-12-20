@@ -16,7 +16,10 @@ describe('MembersController dues endpoints', () => {
     updateMe: jest.Mock;
     updateMemberDues: jest.Mock;
     getMemberProfile: jest.Mock;
+    deleteMe: jest.Mock;
   };
+  let authService: { deleteSupabaseUser: jest.Mock };
+  let storageService: { deleteProfilePhoto: jest.Mock };
   let friendsService: {
     areFriends: jest.Mock;
   };
@@ -27,7 +30,10 @@ describe('MembersController dues endpoints', () => {
       updateMe: jest.fn(),
       updateMemberDues: jest.fn(),
       getMemberProfile: jest.fn(),
+      deleteMe: jest.fn(),
     };
+    authService = { deleteSupabaseUser: jest.fn() };
+    storageService = { deleteProfilePhoto: jest.fn() };
     friendsService = {
       areFriends: jest.fn(),
     };
@@ -45,7 +51,7 @@ describe('MembersController dues endpoints', () => {
         },
         {
           provide: AuthService,
-          useValue: {},
+          useValue: authService,
         },
         {
           provide: MembersExportService,
@@ -53,7 +59,7 @@ describe('MembersController dues endpoints', () => {
         },
         {
           provide: StorageService,
-          useValue: {},
+          useValue: storageService,
         },
         {
           provide: FriendsService,
@@ -66,6 +72,21 @@ describe('MembersController dues endpoints', () => {
       .compile();
 
     controller = module.get<MembersController>(MembersController);
+  });
+
+  it('removes the profile photo and auth user after deleting member data', async () => {
+    const photoUrl =
+      'https://storage.example/profile-photos/member-1/photo.png';
+    membersService.deleteMe.mockResolvedValue(photoUrl);
+
+    await controller.deleteMe({ user: { id: 'member-1' } });
+
+    expect(membersService.deleteMe).toHaveBeenCalledWith('member-1');
+    expect(storageService.deleteProfilePhoto).toHaveBeenCalledWith(photoUrl);
+    expect(authService.deleteSupabaseUser).toHaveBeenCalledWith('member-1');
+    expect(
+      storageService.deleteProfilePhoto.mock.invocationCallOrder[0],
+    ).toBeLessThan(authService.deleteSupabaseUser.mock.invocationCallOrder[0]);
   });
 
   it('updateMe updates only the authenticated member', async () => {
@@ -82,11 +103,9 @@ describe('MembersController dues endpoints', () => {
     membersService.findMe.mockResolvedValue({ id: 'member-1', role: 'member' });
 
     await expect(
-      controller.updateMemberDues(
-        { user: { id: 'member-1' } },
-        'member-2',
-        { chapterDuesSelfReported: true },
-      ),
+      controller.updateMemberDues({ user: { id: 'member-1' } }, 'member-2', {
+        chapterDuesSelfReported: true,
+      }),
     ).rejects.toThrow(ForbiddenException);
   });
 
@@ -97,11 +116,9 @@ describe('MembersController dues endpoints', () => {
       chapterDuesSelfReported: true,
     });
 
-    await controller.updateMemberDues(
-      { user: { id: 'admin-1' } },
-      'member-2',
-      { chapterDuesSelfReported: true },
-    );
+    await controller.updateMemberDues({ user: { id: 'admin-1' } }, 'member-2', {
+      chapterDuesSelfReported: true,
+    });
 
     expect(membersService.updateMemberDues).toHaveBeenCalledWith('member-2', {
       chapterDuesSelfReported: true,

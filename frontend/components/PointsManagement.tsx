@@ -492,7 +492,10 @@ function EntryHistoryTab({
                   </td>
                   <td className="px-4 py-3 hidden md:table-cell">
                     <span className="text-sm text-white/70">
-                      {entry.awardedBy.firstName} {entry.awardedBy.lastName}
+                      {entry.awardedBy
+                        ? `${entry.awardedBy.firstName ?? ""} ${entry.awardedBy.lastName ?? ""}`.trim() ||
+                          "Unknown member"
+                        : "Former member"}
                     </span>
                   </td>
                   <td className="px-4 py-3">

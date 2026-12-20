@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -87,6 +88,8 @@ function buildDuesUpdateData(dto: {
 
 @Injectable()
 export class MembersService {
+  private readonly logger = new Logger(MembersService.name);
+
   constructor(
     private prisma: PrismaService,
     private cache: CacheService,
@@ -655,24 +658,46 @@ export class MembersService {
 
   /**
    * Permanently delete the current user's account and all associated data.
-   * Caller is responsible for deleting the Supabase auth user afterward.
+   * Caller handles Supabase Auth and profile photo cleanup after the commit.
    */
-  async deleteMe(userId: string): Promise<void> {
-    // Unlink events created by this member
-    await this.prisma.event.updateMany({
-      where: { createdById: userId },
-      data: { createdById: null },
+  async deleteMe(userId: string): Promise<string | null> {
+    const deletedMember = await this.prisma.$transaction(async (tx) => {
+      await tx.event.updateMany({
+        where: { createdById: userId },
+        data: { createdById: null },
+      });
+
+      await tx.attendance.deleteMany({
+        where: { memberId: userId },
+      });
+
+      await tx.pointEntry.deleteMany({
+        where: { memberId: userId },
+      });
+
+      return tx.member.delete({
+        where: { id: userId },
+        select: { photoUrl: true },
+      });
     });
 
-    // Delete attendance records
-    await this.prisma.attendance.deleteMany({
-      where: { memberId: userId },
-    });
+    const cacheInvalidations: [string, () => unknown][] = [
+      ['user', () => this.cache.del(`user:${userId}`)],
+      ['members', () => this.cache.delPattern('members:')],
+      ['leaderboard', () => this.cache.delPattern('leaderboard:')],
+    ];
+    for (const [cacheName, invalidate] of cacheInvalidations) {
+      try {
+        invalidate();
+      } catch (error) {
+        this.logger.error(
+          `Member deletion committed, but ${cacheName} cache invalidation failed`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
 
-    // Delete member (OAuthAccount cascades via schema)
-    await this.prisma.member.delete({
-      where: { id: userId },
-    });
+    return deletedMember.photoUrl;
   }
 
   /**

@@ -50,6 +50,7 @@ type ZoneBreakdown = {
   parliamentarian: number;
 };
 
+// Format an awarder's name when their profile details are available.
 function formatAwardedByName(
   awardedBy: {
     firstName: string | null;
@@ -62,6 +63,7 @@ function formatAwardedByName(
   return name || undefined;
 }
 
+// Convert supported values to text for CSV output.
 function csvPrimitiveToString(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (value instanceof Date) return value.toISOString();
@@ -74,6 +76,7 @@ function csvPrimitiveToString(value: unknown): string {
   return JSON.stringify(value) ?? '';
 }
 
+// Escape CSV syntax and prevent spreadsheet formulas from running on open.
 function escapeCsvCell(value: unknown): string {
   const str = csvPrimitiveToString(value);
   if (!str) return '';
@@ -109,6 +112,7 @@ export class MembersExportService {
    * Never includes qrSecret, checkInCode, passwordHash, or other members' UUIDs.
    */
   async exportMyData(userId: string) {
+    // Fetch the member's exportable profile and related records together.
     const member = await this.prisma.member.findUnique({
       where: { id: userId },
       select: {
@@ -145,6 +149,7 @@ export class MembersExportService {
       ...profileFields
     } = member;
 
+    // Derive achievements and points from the loaded attendance and entries.
     const achievements = this.calculateAchievements(attendance);
     const achievementsBySemester =
       this.calculateAchievementsBySemester(attendance);
@@ -196,6 +201,7 @@ export class MembersExportService {
   async exportMyDataAsCsv(userId: string): Promise<string> {
     const data = await this.exportMyData(userId);
     const lines: string[] = [];
+    // Serialize a row while escaping each cell for valid CSV output.
     const row = (cells: unknown[]) =>
       lines.push(cells.map(escapeCsvCell).join(','));
 
@@ -376,6 +382,7 @@ export class MembersExportService {
   }
 
   private calculateAchievements(attendance: ExportAttendance[]) {
+    // Count qualifying attendance by bucket, excluding committee events.
     const bucketCounts = {
       workshops_socials: 0,
       fundraiser_community_service: 0,
@@ -424,6 +431,7 @@ export class MembersExportService {
     req2: number,
     req3: number,
   ): Date | undefined {
+    // Find the first chronological check-in that satisfies all bucket targets.
     const sorted = [...attendance].sort(
       (a, b) => a.checkedInAt.getTime() - b.checkedInAt.getTime(),
     );
@@ -454,6 +462,7 @@ export class MembersExportService {
   }
 
   private calculateAchievementsBySemester(attendance: ExportAttendance[]) {
+    // Calculate bucket counts and achievement completion separately per semester.
     const semesters = new Set<string>();
     for (const record of attendance) {
       semesters.add(record.event.semester);
@@ -525,6 +534,7 @@ export class MembersExportService {
     attendance: ExportAttendance[],
     pointEntries: ExportPointEntry[],
   ) {
+    // Include semesters found in either attendance or manual point entries.
     const semesters = new Set<string>();
     for (const record of attendance) {
       semesters.add(record.event.semester);
@@ -553,6 +563,7 @@ export class MembersExportService {
           eventStartTime: Date;
         }> = [];
 
+        // Create automatic point entries for events that match point sources.
         for (const record of semesterAttendance) {
           const category = record.event.category as string;
           for (const [key, typeDef] of Object.entries(POINT_TYPES)) {
@@ -577,6 +588,7 @@ export class MembersExportService {
           parliamentarian: 0,
         };
 
+        // Sum manual and automatic points into their corresponding zones.
         for (const entry of semesterManual) {
           const typeDef = POINT_TYPES[entry.pointTypeKey as PointTypeKey];
           if (typeDef) zones[typeDef.zone as PointZone] += entry.points;

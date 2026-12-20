@@ -56,7 +56,12 @@ export class StorageService {
       const filePath = url.pathname.split('/profile-photos/')[1];
 
       if (filePath) {
-        await this.supabase.storage.from('profile-photos').remove([filePath]);
+        const { error } = await this.supabase.storage
+          .from('profile-photos')
+          .remove([filePath]);
+        if (error) {
+          throw new Error(`Failed to delete photo: ${error.message}`);
+        }
       }
     } catch (error) {
       console.error('Error deleting photo:', error);
