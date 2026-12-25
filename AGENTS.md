@@ -16,6 +16,7 @@ Keep code next to its feature, for example `backend/src/events/*` and `frontend/
 - `backend/prisma`: `schema.prisma` and `seed.ts`.
 - `backend/test`: e2e Jest tests.
 - `docs`: design notes (not a substitute for `README.md`). Primary DB policy: [`docs/database-primary-backup.md`](docs/database-primary-backup.md) (Supabase primary, Railway backup).
+- `ops/db-backup`: nightly encrypted `pg_dump` job (a Railway cron service, separate from the API) and its restore script. Runbook: [`docs/backup-restore-runbook.md`](docs/backup-restore-runbook.md). Tests: `docker build --target test ops/db-backup`; full restore drill: `bash ops/db-backup/test/drill.sh`.
 
 Backend pattern: **controller → service → Prisma**. `PrismaModule` and `CacheModule` are `@Global()`. Path alias on the frontend: `@/*` → frontend root.
 
