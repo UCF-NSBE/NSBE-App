@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stand-in for pg_restore: the stub dump is already plain SQL.
+if [[ -n "${STUB_PG_RESTORE_FAIL:-}" ]]; then
+  echo 'pg_restore: error: could not read from input file: end of file' >&2
+  exit 1
+fi
+cat "${!#}"

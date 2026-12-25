@@ -149,3 +149,19 @@ jobs:
         env:
           AUDIT_WORKSPACE: ${{ matrix.workspace }}
         run: node ${{ github.workspace }}/.github/scripts/audit-gate.mjs
+
+  db-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Lint and unit tests only, with stubbed database and storage tools. Never
+      # run a real backup here: Actions logs and artifacts on this repository
+      # are public.
+      - name: Lint and test
+        run: docker build --target test ops/db-backup
+
+      - name: Build
+        run: docker build ops/db-backup

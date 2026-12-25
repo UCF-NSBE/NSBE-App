@@ -1,0 +1,4 @@
+# Database dumps and age private keys must never be committed.
+*.dump
+*.age
+*.key

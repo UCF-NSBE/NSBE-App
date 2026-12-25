@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Stand-in for the aws CLI: $STUB_DIR/bucket is the bucket.
+op=$2
+shift 2
+while (($#)); do
+  case $1 in
+    --key) key=$2 ;;
+    --body) body=$2 ;;
+    --content-md5) md5=$2 ;;
+  esac
+  shift
+done
+echo "$op ${key:-}" >>"$STUB_DIR/aws.log"
+if [[ ${STUB_AWS_FAIL:-} == "$op" ]]; then
+  echo "An error occurred (AccessDenied) for key $AWS_ACCESS_KEY_ID" >&2
+  exit 254
+fi
+cd "$STUB_DIR/bucket" || exit 1
+case $op in
+  put-object)
+    [[ $(openssl md5 -binary "$body" | base64) == "$md5" ]] || exit 254
+    mkdir -p "$(dirname "$key")"
+    cp "$body" "$key"
+    ;;
+  head-object)
+    if [[ -n "${STUB_STORED_SIZE:-}" ]]; then echo "$STUB_STORED_SIZE"; else stat -c %s "$key"; fi
+    ;;
+  list-objects-v2) find . -type f | sed 's|^\./||' | paste -s ;;
+  delete-object) rm "$key" ;;
+esac
