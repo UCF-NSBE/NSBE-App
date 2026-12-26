@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -17,7 +18,29 @@ export class AttendanceService {
     private cache: CacheService,
   ) {}
 
+  /**
+   * Deactivated members must not accumulate attendance. The JWT guard already
+   * blocks them from self check-in, but manual check-in targets a different
+   * member than the requesting admin, so the service checks too.
+   */
+  private async assertMemberActive(memberId: string) {
+    const member = await this.prisma.member.findUnique({
+      where: { id: memberId },
+      select: { isActive: true },
+    });
+
+    if (!member) {
+      throw new NotFoundException('Member not found');
+    }
+
+    if (!member.isActive) {
+      throw new ForbiddenException('This member account has been deactivated');
+    }
+  }
+
   async checkIn(memberId: string, dto: CheckInDto) {
+    await this.assertMemberActive(memberId);
+
     const event = await this.prisma.event.findUnique({
       where: { id: dto.eventId },
     });
@@ -67,6 +90,8 @@ export class AttendanceService {
   }
 
   async checkInWithCode(memberId: string, dto: CheckInWithCodeDto) {
+    await this.assertMemberActive(memberId);
+
     // Find event by check-in code
     const event = await this.prisma.event.findUnique({
       where: { checkInCode: dto.code.toUpperCase() },
@@ -155,6 +180,8 @@ export class AttendanceService {
   }
 
   async manualCheckIn(adminId: string, dto: ManualCheckInDto) {
+    await this.assertMemberActive(dto.memberId);
+
     const result = await this.prisma.attendance.upsert({
       where: {
         memberId_eventId: {
