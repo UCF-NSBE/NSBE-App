@@ -57,9 +57,10 @@ jobs:
       - name: Lint (ratchet)
         working-directory: backend
         env:
-          MAX_ERRORS: 351
+          MAX_ERRORS: 346
         run: |
-          npx eslint "{src,apps,libs,test}/**/*.ts" -f json -o eslint-report.json || true
+          rm -f eslint-report.json
+          npx eslint "{src,apps,libs,test}/**/*.ts" -f json -o eslint-report.json || [ $? -eq 1 ]
           node -e "
             const report = require('./eslint-report.json');
             const errors = report.reduce((n, f) => n + f.errorCount, 0);
@@ -119,12 +120,14 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # Frontend lint ratchet (NSB-88): fail if errors > MAX_ERRORS; lower MAX_ERRORS when you fix some.
       - name: Lint (ratchet)
         working-directory: frontend
         env:
           MAX_ERRORS: 171
         run: |
-          npx eslint . -f json -o eslint-report.json || true
+          rm -f eslint-report.json
+          npx eslint . -f json -o eslint-report.json || [ $? -eq 1 ]
           node -e "
             const report = require('./eslint-report.json');
             const errors = report.reduce((n, f) => n + f.errorCount, 0);
@@ -143,8 +146,6 @@ jobs:
               console.log(\`Lint improved by \${max - errors}. Lower MAX_ERRORS to \${errors} to lock it in.\`);
             }
           "
-
-
 
   audit:
     runs-on: ubuntu-latest
