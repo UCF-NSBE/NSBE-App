@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stand-in for psql: reports a server version, or fails the way libpq does.
+if [[ -n "${STUB_PSQL_FAIL:-}" ]]; then
+  echo "psql: error: connection to server at \"$PGHOST\", port $PGPORT failed: FATAL: password authentication failed for user \"$PGUSER\" ($PGPASSWORD)" >&2
+  exit 2
+fi
+echo "$PGHOST|$PGPORT|$PGUSER|$PGPASSWORD|$PGDATABASE|$PGSSLMODE" >"$STUB_DIR/psql.env"
+echo "${STUB_SERVER_VERSION:-170006}"
