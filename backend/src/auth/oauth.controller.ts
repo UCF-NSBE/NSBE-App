@@ -9,24 +9,20 @@ import {
   Post,
   Body,
 } from '@nestjs/common';
-import { Response, Request } from 'express';
-import { OAuthService } from './oauth.service';
+import { Response, Request, CookieOptions } from 'express';
+import { OAuthService, OAuthProvider } from './oauth.service';
 import { JwtAuthGuard } from './jwt/jwt.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { LinkOAuthDto } from './dto/link-oauth.dto';
-
-interface OAuthState {
-  state: string;
-  codeVerifier?: string;
-  /** Ignored for redirects (APP_BASE_URL is authoritative); kept for diagnostics. */
-  redirectUri?: string;
-  /** `login` refuses new Member creation; `signup` / omitted allow create. */
-  mode?: 'login' | 'signup';
-}
-
-// In-memory store for OAuth state (per-process; multi-replica deploys need sticky
-// sessions or a shared store — see PR notes for NSB-38).
-const stateStore = new Map<string, OAuthState>();
+import {
+  OAUTH_STATE_COOKIE,
+  OAUTH_STATE_COOKIE_PATH,
+  OAUTH_STATE_TTL_MS,
+  OAuthStatePayload,
+  readCookie,
+  signOAuthState,
+  verifyOAuthState,
+} from './oauth-state';
 
 function parseOAuthMode(raw?: string): 'login' | 'signup' | undefined {
   if (raw === 'login' || raw === 'signup') return raw;
@@ -40,34 +36,72 @@ export class OAuthController {
     private prisma: PrismaService,
   ) {}
 
+  private stateCookieOptions(): CookieOptions {
+    return {
+      httpOnly: true,
+      secure: this.oauthService.isSecureCookie(),
+      // Lax: the provider's callback is a top-level GET navigation, so the
+      // cookie is sent; cross-site subrequests never carry it.
+      sameSite: 'lax',
+      path: OAUTH_STATE_COOKIE_PATH,
+    };
+  }
+
+  /**
+   * Mint a fresh `state` and store it (with PKCE verifier and mode) in a
+   * signed cookie on this browser. Replaces the old in-memory map (NSB-89),
+   * so the callback can be handled by a restarted process or another replica.
+   */
+  private issueState(
+    res: Response,
+    provider: OAuthProvider,
+    mode: string | undefined,
+    codeVerifier?: string,
+  ): string {
+    const state = this.oauthService.generateStateToken();
+    const payload: OAuthStatePayload = {
+      state,
+      provider,
+      codeVerifier,
+      mode: parseOAuthMode(mode),
+      exp: Date.now() + OAUTH_STATE_TTL_MS,
+    };
+    res.cookie(
+      OAUTH_STATE_COOKIE,
+      signOAuthState(payload, this.oauthService.getOAuthStateKey()),
+      { ...this.stateCookieOptions(), maxAge: OAUTH_STATE_TTL_MS },
+    );
+    return state;
+  }
+
+  /**
+   * Read, verify, and clear the state cookie. Returns null when it is missing,
+   * tampered, expired, for another provider, or does not match `queryState`.
+   */
+  private consumeState(
+    req: Request,
+    res: Response,
+    provider: OAuthProvider,
+    queryState: string | undefined,
+  ): OAuthStatePayload | null {
+    const cookie = readCookie(req, OAUTH_STATE_COOKIE);
+    res.clearCookie(OAUTH_STATE_COOKIE, this.stateCookieOptions());
+    return verifyOAuthState(
+      cookie,
+      queryState,
+      provider,
+      this.oauthService.getOAuthStateKey(),
+    );
+  }
+
   /**
    * Initiate Google OAuth flow
    */
   @Get('google')
-  async googleAuth(
-    @Query('redirect_uri') redirectUri: string,
-    @Query('mode') mode: string,
-    @Res() res: Response,
-  ) {
+  async googleAuth(@Query('mode') mode: string, @Res() res: Response) {
     try {
-      const state = this.oauthService.generateStateToken();
       const { codeVerifier, codeChallenge } = this.oauthService.generatePKCE();
-
-      // Store state with code verifier for PKCE
-      stateStore.set(state, {
-        state,
-        codeVerifier,
-        redirectUri,
-        mode: parseOAuthMode(mode),
-      });
-
-      // Clean up old states (older than 10 minutes)
-      setTimeout(
-        () => {
-          stateStore.delete(state);
-        },
-        10 * 60 * 1000,
-      );
+      const state = this.issueState(res, 'google', mode, codeVerifier);
 
       const authUrl = this.oauthService.getGoogleAuthUrl(state, codeChallenge);
       return res.redirect(authUrl);
@@ -90,9 +124,14 @@ export class OAuthController {
     @Query('code') code: string,
     @Query('state') state: string,
     @Query('error') error: string,
+    @Req() req: Request,
     @Res() res: Response,
   ) {
     try {
+      // Always read and clear the cookie first, so it is single-use even when
+      // the provider reports an error.
+      const storedState = this.consumeState(req, res, 'google', state);
+
       if (error) {
         return res.redirect(
           this.oauthService.getRedirectUrl(
@@ -111,8 +150,6 @@ export class OAuthController {
         );
       }
 
-      // Verify state
-      const storedState = stateStore.get(state);
       if (!storedState) {
         return res.redirect(
           this.oauthService.getRedirectUrl(
@@ -121,9 +158,6 @@ export class OAuthController {
           ),
         );
       }
-
-      // Remove used state
-      stateStore.delete(state);
 
       // Handle OAuth callback
       const profile = await this.oauthService.handleGoogleCallback(
@@ -199,28 +233,9 @@ export class OAuthController {
    * Initiate Discord OAuth flow
    */
   @Get('discord')
-  async discordAuth(
-    @Query('redirect_uri') redirectUri: string,
-    @Query('mode') mode: string,
-    @Res() res: Response,
-  ) {
+  async discordAuth(@Query('mode') mode: string, @Res() res: Response) {
     try {
-      const state = this.oauthService.generateStateToken();
-
-      // Store state
-      stateStore.set(state, {
-        state,
-        redirectUri,
-        mode: parseOAuthMode(mode),
-      });
-
-      // Clean up old states
-      setTimeout(
-        () => {
-          stateStore.delete(state);
-        },
-        10 * 60 * 1000,
-      );
+      const state = this.issueState(res, 'discord', mode);
 
       const authUrl = this.oauthService.getDiscordAuthUrl(state);
       return res.redirect(authUrl);
@@ -243,9 +258,12 @@ export class OAuthController {
     @Query('code') code: string,
     @Query('state') state: string,
     @Query('error') error: string,
+    @Req() req: Request,
     @Res() res: Response,
   ) {
     try {
+      const storedState = this.consumeState(req, res, 'discord', state);
+
       if (error) {
         return res.redirect(
           this.oauthService.getRedirectUrl(
@@ -264,8 +282,6 @@ export class OAuthController {
         );
       }
 
-      // Verify state
-      const storedState = stateStore.get(state);
       if (!storedState) {
         return res.redirect(
           this.oauthService.getRedirectUrl(
@@ -274,9 +290,6 @@ export class OAuthController {
           ),
         );
       }
-
-      // Remove used state
-      stateStore.delete(state);
 
       // Handle OAuth callback
       const profile = await this.oauthService.handleDiscordCallback(code);
@@ -347,7 +360,11 @@ export class OAuthController {
    */
   @Post('link')
   @UseGuards(JwtAuthGuard)
-  async linkAccount(@Req() req: Request, @Body() body: LinkOAuthDto) {
+  async linkAccount(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: LinkOAuthDto,
+  ) {
     try {
       const userId = (req as any).user.id;
       const { provider, code, state } = body;
@@ -356,13 +373,12 @@ export class OAuthController {
         throw new BadRequestException('Missing required fields');
       }
 
-      // Verify state
-      const storedState = stateStore.get(state);
+      // Same signed-cookie check as the callbacks. No frontend caller today;
+      // a future link UI must start via the redirect flow so the cookie exists.
+      const storedState = this.consumeState(req, res, provider, state);
       if (!storedState) {
         throw new BadRequestException('Invalid or expired state parameter');
       }
-
-      stateStore.delete(state);
 
       // Get profile from OAuth provider
       const profile =
