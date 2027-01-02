@@ -2,6 +2,7 @@ import {
   Injectable,
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   UnauthorizedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -70,8 +71,11 @@ export class JwtAuthGuard implements CanActivate {
       // Extract name from Supabase user_metadata if present
       const metadata = payload.user_metadata
         ? {
-            firstName: payload.user_metadata.first_name || payload.user_metadata.firstName,
-            lastName: payload.user_metadata.last_name || payload.user_metadata.lastName,
+            firstName:
+              payload.user_metadata.first_name ||
+              payload.user_metadata.firstName,
+            lastName:
+              payload.user_metadata.last_name || payload.user_metadata.lastName,
           }
         : undefined;
 
@@ -86,12 +90,19 @@ export class JwtAuthGuard implements CanActivate {
         payload.user_metadata?.email_verified === true;
 
       // Sync user with database - this ensures the Supabase user exists in Prisma
-      await this.authService.findOrCreateMember(
+      const member = await this.authService.findOrCreateMember(
         payload.sub,
         payload.email,
         metadata,
         emailVerified,
       );
+
+      // A valid token is not enough: an admin may have deactivated this
+      // member since the token was issued. 403 (not 401) so the frontend
+      // doesn't tell them their session merely expired.
+      if (member.isActive === false) {
+        throw new ForbiddenException('This account has been deactivated');
+      }
 
       request.user = {
         ...payload,
@@ -106,6 +117,9 @@ export class JwtAuthGuard implements CanActivate {
       // which would send an operator hunting for a token problem that isn't
       // there.
       if (error instanceof UnauthorizedException) {
+        throw error;
+      }
+      if (error instanceof ForbiddenException) {
         throw error;
       }
       if (error instanceof ServiceUnavailableException) {
