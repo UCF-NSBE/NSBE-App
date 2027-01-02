@@ -92,9 +92,10 @@ nsbe-ucf-eventtracker/
 │   ├── lib/api.ts                # All backend calls (Bearer + X-API-Key)
 │   ├── lib/supabase.ts           # Browser Supabase client
 │   └── public/                   # Icons, PWA manifest
+├── ops/db-backup/                # Nightly encrypted database backup job and restore script
 ├── docs/                         # Extra design notes
 ├── .cursor/mcp.json.example      # Secret-free Supabase/Vercel MCP template
-├── .github/workflows/ci.yml      # Backend, frontend, and audit jobs
+├── .github/workflows/ci.yml      # Backend, frontend, audit, and db-backup jobs
 └── Makefile                      # Dev / Docker / Prisma shortcuts
 ```
 
@@ -218,7 +219,7 @@ Local CORS fallback (only when `NODE_ENV` is not `production` and `CORS_ORIGINS`
 
 Schema: [`backend/prisma/schema.prisma`](backend/prisma/schema.prisma).
 
-**Deployed policy (NSB-51):** Supabase Postgres is the **primary** source of truth for Member / Event / Attendance / Friends / Points. Railway Postgres is **backup only** (kept running; mirrored on an interval when `BACKUP_DATABASE_URL` is set). Auth stays on Supabase Auth. Ops cutover, failover, and `npm run db:sync-backup` are documented in [`docs/database-primary-backup.md`](docs/database-primary-backup.md). Verify hosts with `GET /api/health/db` (hostnames only).
+**Deployed policy (NSB-51):** Supabase Postgres is the **primary** source of truth for Member / Event / Attendance / Friends / Points. Railway Postgres is **backup only** (kept running; mirrored on an interval when `BACKUP_DATABASE_URL` is set). Auth stays on Supabase Auth. Ops cutover, failover, and `npm run db:sync-backup` are documented in [`docs/database-primary-backup.md`](docs/database-primary-backup.md). The mirror copies deletes, so recovering lost data uses the nightly encrypted dump: [`docs/backup-restore-runbook.md`](docs/backup-restore-runbook.md). Verify hosts with `GET /api/health/db` (hostnames only).
 
 This repo does not currently ship a `prisma/migrations` history. For local development, push the schema directly:
 
