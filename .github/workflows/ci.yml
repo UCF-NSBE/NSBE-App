@@ -57,7 +57,7 @@ jobs:
       - name: Lint (ratchet)
         working-directory: backend
         env:
-          MAX_ERRORS: 346
+          MAX_ERRORS: 345
         run: |
           rm -f eslint-report.json
           npx eslint "{src,apps,libs,test}/**/*.ts" -f json -o eslint-report.json || [ $? -eq 1 ]
