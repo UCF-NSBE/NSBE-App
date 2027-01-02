@@ -1,5 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AttendanceService } from './attendance.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -38,6 +42,9 @@ describe('AttendanceService', () => {
   let service: AttendanceService;
 
   const prismaMock = {
+    member: {
+      findUnique: jest.fn(),
+    },
     event: {
       findUnique: jest.fn(),
     },
@@ -56,6 +63,10 @@ describe('AttendanceService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+
+    // Every check-in looks the member up first; default to an active member
+    // so tests that aren't about deactivation don't have to set it up.
+    prismaMock.member.findUnique.mockResolvedValue({ isActive: true });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -76,6 +87,64 @@ describe('AttendanceService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('manual check-in', () => {
+    it('lets an admin check in an active member', async () => {
+      prismaMock.attendance.upsert.mockResolvedValue({ id: 'attendance-1' });
+
+      await expect(
+        service.manualCheckIn('admin-1', {
+          memberId: 'member-1',
+          eventId: 'event-1',
+        }),
+      ).resolves.toMatchObject({ id: 'attendance-1' });
+      expect(prismaMock.attendance.upsert).toHaveBeenCalled();
+    });
+
+    it('rejects a member that does not exist', async () => {
+      prismaMock.member.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.manualCheckIn('admin-1', {
+          memberId: 'missing-member',
+          eventId: 'event-1',
+        }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(prismaMock.attendance.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deactivated member', () => {
+    beforeEach(() => {
+      prismaMock.member.findUnique.mockResolvedValue({ isActive: false });
+      prismaMock.event.findUnique.mockResolvedValue(makeActiveEvent());
+      prismaMock.attendance.findUnique.mockResolvedValue(null);
+    });
+
+    it('cannot check in with a QR token', async () => {
+      await expect(
+        service.checkIn('member-1', { eventId: 'event-1', token: 'secret' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prismaMock.attendance.create).not.toHaveBeenCalled();
+    });
+
+    it('cannot check in with a code', async () => {
+      await expect(
+        service.checkInWithCode('member-1', { code: 'abc123' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prismaMock.attendance.create).not.toHaveBeenCalled();
+    });
+
+    it('cannot be checked in manually by an admin', async () => {
+      await expect(
+        service.manualCheckIn('admin-1', {
+          memberId: 'member-1',
+          eventId: 'event-1',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prismaMock.attendance.upsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('successful check-in', () => {

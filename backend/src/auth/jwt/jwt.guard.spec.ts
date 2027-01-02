@@ -1,5 +1,6 @@
 import {
   ExecutionContext,
+  ForbiddenException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -24,9 +25,9 @@ function mockContext(authHeader?: string): ExecutionContext {
 
 describe('isDatabaseSchemaError', () => {
   it('detects Prisma P2022 (column does not exist)', () => {
-    expect(isDatabaseSchemaError({ code: 'P2022', message: 'Column missing' })).toBe(
-      true,
-    );
+    expect(
+      isDatabaseSchemaError({ code: 'P2022', message: 'Column missing' }),
+    ).toBe(true);
   });
 
   it('detects Prisma missing-column message text', () => {
@@ -40,9 +41,9 @@ describe('isDatabaseSchemaError', () => {
 
   it('returns false for unrelated errors', () => {
     expect(isDatabaseSchemaError(new Error('jwt malformed'))).toBe(false);
-    expect(isDatabaseSchemaError({ code: 'P2002', message: 'Unique constraint' })).toBe(
-      false,
-    );
+    expect(
+      isDatabaseSchemaError({ code: 'P2002', message: 'Unique constraint' }),
+    ).toBe(false);
     expect(isDatabaseSchemaError(null)).toBe(false);
   });
 });
@@ -54,7 +55,11 @@ describe('JwtAuthGuard', () => {
 
   beforeEach(() => {
     process.env.SUPABASE_JWT_SECRET = JWT_SECRET;
-    authService = { findOrCreateMember: jest.fn().mockResolvedValue({ id: 'sub-1' }) };
+    authService = {
+      findOrCreateMember: jest
+        .fn()
+        .mockResolvedValue({ id: 'sub-1', isActive: true }),
+    };
     guard = new JwtAuthGuard(authService as unknown as AuthService);
     verify.mockReset();
   });
@@ -122,14 +127,54 @@ describe('JwtAuthGuard', () => {
       email_verified: true,
     });
 
-    await expect(guard.canActivate(mockContext('Bearer good-token'))).resolves.toBe(
-      true,
-    );
+    await expect(
+      guard.canActivate(mockContext('Bearer good-token')),
+    ).resolves.toBe(true);
     expect(authService.findOrCreateMember).toHaveBeenCalledWith(
       'sub-1',
       'a@example.com',
       undefined,
       true,
     );
+  });
+
+  it('rejects a deactivated member with 403, not Invalid token', async () => {
+    verify.mockReturnValue({ sub: 'sub-1', email: 'a@example.com' });
+    authService.findOrCreateMember.mockResolvedValue({
+      id: 'sub-1',
+      isActive: false,
+    });
+    const context = mockContext('Bearer good-token');
+
+    let caught: unknown;
+    try {
+      await guard.canActivate(context);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ForbiddenException);
+    expect(caught).toMatchObject({
+      response: { message: 'This account has been deactivated' },
+    });
+  });
+
+  it('does not attach a user to the request for a deactivated member', async () => {
+    verify.mockReturnValue({ sub: 'sub-1', email: 'a@example.com' });
+    authService.findOrCreateMember.mockResolvedValue({
+      id: 'sub-1',
+      isActive: false,
+    });
+    const request: { headers: Record<string, string>; user?: unknown } = {
+      headers: { authorization: 'Bearer good-token' },
+    };
+    const context = {
+      switchToHttp: () => ({ getRequest: () => request }),
+    } as unknown as ExecutionContext;
+
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(request.user).toBeUndefined();
   });
 });
