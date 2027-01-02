@@ -57,9 +57,10 @@ jobs:
       - name: Lint (ratchet)
         working-directory: backend
         env:
-          MAX_ERRORS: 424
+          MAX_ERRORS: 345
         run: |
-          npx eslint "{src,apps,libs,test}/**/*.ts" -f json -o eslint-report.json || true
+          rm -f eslint-report.json
+          npx eslint "{src,apps,libs,test}/**/*.ts" -f json -o eslint-report.json || [ $? -eq 1 ]
           node -e "
             const report = require('./eslint-report.json');
             const errors = report.reduce((n, f) => n + f.errorCount, 0);
@@ -118,6 +119,33 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+
+      # Frontend lint ratchet (NSB-88): fail if errors > MAX_ERRORS; lower MAX_ERRORS when you fix some.
+      - name: Lint (ratchet)
+        working-directory: frontend
+        env:
+          MAX_ERRORS: 171
+        run: |
+          rm -f eslint-report.json
+          npx eslint . -f json -o eslint-report.json || [ $? -eq 1 ]
+          node -e "
+            const report = require('./eslint-report.json');
+            const errors = report.reduce((n, f) => n + f.errorCount, 0);
+            const warnings = report.reduce((n, f) => n + f.warningCount, 0);
+            const max = Number(process.env.MAX_ERRORS);
+            console.log(\`eslint: \${errors} errors, \${warnings} warnings (ceiling: \${max})\`);
+            if (errors > max) {
+              console.error(
+                \`Lint regressed: \${errors} errors exceeds the ceiling of \${max}. \` +
+                'Fix the new errors, or raise MAX_ERRORS in .github/workflows/ci.yml ' +
+                'with a note explaining why.'
+              );
+              process.exit(1);
+            }
+            if (errors < max) {
+              console.log(\`Lint improved by \${max - errors}. Lower MAX_ERRORS to \${errors} to lock it in.\`);
+            }
+          "
 
   audit:
     runs-on: ubuntu-latest
