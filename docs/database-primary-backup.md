@@ -13,6 +13,8 @@
 - Auth UIDs and the Prisma `Member.id` values must come from the **same** Supabase project as `DATABASE_URL`.
 - Do **not** point primary at Railway except documented failover (`ALLOW_RAILWAY_PRIMARY=true`).
 
+> **The mirror is not a point-in-time backup.** It copies deletes, so a bad delete on the primary reaches it within minutes. To recover deleted data or logins, use the nightly encrypted backup: [backup-restore-runbook.md](backup-restore-runbook.md).
+
 ## How backup sync works
 
 1. **Boot guard** — If `DATABASE_URL` hostname looks like Railway (`*.railway.internal`, `*.rlwy.net`, …) and `ALLOW_RAILWAY_PRIMARY` is not truthy, the API **refuses to start**. This prevents silently serving stale Railway seed data while Auth is on Supabase.
@@ -50,6 +52,8 @@ curl -s -H "X-API-Key: $API_KEY" https://<backend>/api/health/db
 ```
 
 Expect `primary.kind === "supabase"` and `backup.configured === true` with `backup.kind === "railway"`. Hostnames are not returned on this endpoint.
+
+`backup.configured` only means that this API has a valid `BACKUP_DATABASE_URL`. `false` means that the mirror is not running in that environment. It says nothing about when the mirror last synced, or about the nightly backups.
 
 ## Staging cutover (NSBE-UCF Railway)
 
